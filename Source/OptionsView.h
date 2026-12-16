@@ -24,7 +24,8 @@ public TextEditor::Listener,
 public MultiTimer
 {
 public:
-    OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceManager*()> getaudiodevicemanager);
+    OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceManager*()> getaudiodevicemanager,
+                PropertiesFile* desktopPreferences = nullptr);
     virtual ~OptionsView();
 
 
@@ -164,6 +165,15 @@ protected:
 
 
     std::unique_ptr<TabbedComponent> mSettingsTab;
+
+#if JUCE_MAC || JUCE_WINDOWS
+    PropertiesFile* desktopPreferences = nullptr;
+    ToggleButton startAtLoginButton, closeToTrayButton;
+   #if JUCE_MAC
+    TextButton loginItemsButton;
+   #endif
+    void refreshDesktopPreferences();
+#endif
 
     int minHeight = 0;
     int prefHeight = 0;

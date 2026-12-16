@@ -55,9 +55,14 @@
 extern juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 
 #include "SonoStandaloneFilterWindow.h"
+#include "SonoCraftLaunchAtLogin.h"
 #include "SonoLookAndFeel.h"
 
 #include "SonobusPluginEditor.h"
+
+#if JUCE_MAC
+void setSonoCraftStatusItemLabel(void* handle);
+#endif
 
 #if JUCE_ANDROID
 #include "android/SonoBusActivity.h"
@@ -70,6 +75,56 @@ extern juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 
 namespace juce
 {
+
+#if JUCE_MAC || JUCE_WINDOWS
+class SonoCraftTrayIcon final : public SystemTrayIconComponent
+{
+public:
+    SonoCraftTrayIcon(std::function<void()> showWindow, std::function<PopupMenu()> buildMenu)
+        : restore(std::move(showWindow)), makeMenu(std::move(buildMenu))
+    {
+        const auto colourIcon = ImageCache::getFromMemory(BinaryData::sonocraft_icon_256_png,
+                                                         BinaryData::sonocraft_icon_256_pngSize);
+        Image templateIcon(Image::ARGB, 40, 40, true);
+        Graphics g(templateIcon);
+        g.setColour(Colours::black);
+        const float heights[] { 8, 16, 26, 19, 10 };
+        for (int i = 0; i < 5; ++i)
+            g.fillRoundedRectangle(5.0f + 6.5f * i, (40.0f - heights[i]) / 2.0f, 4.0f, heights[i], 2.0f);
+
+        setIconImage(colourIcon.rescaled(32, 32), templateIcon);
+        setIconTooltip("SonoCraft");
+       #if JUCE_MAC
+        setSonoCraftStatusItemLabel(getNativeHandle());
+       #endif
+    }
+
+    void mouseDown(const MouseEvent& event) override
+    {
+       #if JUCE_MAC
+        ignoreUnused(event);
+        showDropdownMenu(makeMenu());
+       #else
+        if (event.mods.isPopupMenu())
+        {
+            if (PopupMenu::dismissAllActiveMenus())
+                return;
+            const auto cursor = Desktop::getMousePosition();
+            makeMenu().showMenuAsync(PopupMenu::Options().withTargetScreenArea(
+                Rectangle<int>(cursor.x, cursor.y, 1, 1)));
+        }
+        else if (event.mods.isLeftButtonDown())
+        {
+            restore();
+        }
+       #endif
+    }
+
+private:
+    std::function<void()> restore;
+    std::function<PopupMenu()> makeMenu;
+};
+#endif
 
 //==============================================================================
 class SonobusStandaloneFilterApp  : public JUCEApplication, public Timer
@@ -114,7 +169,18 @@ public:
 
     const String getApplicationName() override              { return JucePlugin_Name; }
     const String getApplicationVersion() override           { return JucePlugin_VersionString; }
-    bool moreThanOneInstanceAllowed() override              { return true; }
+    bool moreThanOneInstanceAllowed() override
+    {
+       #if JUCE_MAC || JUCE_WINDOWS
+        // Explicit command-line modes can still start a separate process.
+        for (const auto& arg : getCommandLineParameterArray())
+            if (arg.startsWithChar('-'))
+                return true;
+        return false;
+       #else
+        return true;
+       #endif
+    }
 
     SonoLookAndFeel  sonoLNF;
 
@@ -446,6 +512,10 @@ public:
         if (!doHeadless) {
             mainWindow.reset (createWindow());
 
+#if JUCE_MAC || JUCE_WINDOWS
+            createTrayIcon();
+#endif
+
 #if JUCE_STANDALONE_FILTER_WINDOW_USE_KIOSK_MODE
             Desktop::getInstance().setKioskModeComponent (mainWindow.get(), false);
 #endif
@@ -458,6 +528,9 @@ public:
             if (auto * sonoproc = dynamic_cast<SonobusAudioProcessor*>(mainWindow->pluginHolder->processor.get())) {
                 if (sonoproc->hasEditor()) {
                     if (auto * sonoeditor = dynamic_cast<SonobusAudioProcessorEditor*>(sonoproc->createEditorIfNeeded())) {
+#if JUCE_MAC || JUCE_WINDOWS
+                        sonoeditor->desktopPreferences = appProperties.getUserSettings();
+#endif
                         sonoeditor->saveSettingsIfNeeded = [this]() {
                             mainWindow->pluginHolder->savePluginState();
                             mainWindow->pluginHolder->saveAudioDeviceState();
@@ -674,6 +747,10 @@ public:
 
     void shutdown() override
     {
+#if JUCE_MAC || JUCE_WINDOWS
+        PopupMenu::dismissAllActiveMenus();
+        trayIcon.reset();
+#endif
         //DBG("shutdown");
         if (mainWindow.get() != nullptr) {
             mainWindow->pluginHolder->savePluginState();
@@ -704,7 +781,11 @@ public:
                 if (sonoproc->hasEditor()) {
                     if (auto * sonoeditor = dynamic_cast<SonobusAudioProcessorEditor*>(sonoproc->createEditorIfNeeded())) {
                         sonoeditor->handleURL(url.toString(true));
+#if JUCE_MAC || JUCE_WINDOWS
+                        restoreMainWindow();
+#else
                         mainWindow->toFront(true);
+#endif
                     }
                 }
             }
@@ -712,9 +793,11 @@ public:
     }
     
     void anotherInstanceStarted (const String& url) override    {
-        
-        DBG("Url handled from another instance: " << url);
-        
+#if JUCE_MAC || JUCE_WINDOWS
+        restoreMainWindow();
+        if (url.trim().isEmpty())
+            return;
+#endif
         if (mainWindow.get() != nullptr) {
             
             if (auto * sonoproc = dynamic_cast<SonobusAudioProcessor*>(mainWindow->pluginHolder->processor.get())) {
@@ -843,6 +926,94 @@ public:
     {
         DBG("Memory warning");
     }
+
+#if JUCE_MAC || JUCE_WINDOWS
+private:
+    void restoreMainWindow()
+    {
+        if (mainWindow == nullptr)
+            return;
+
+       #if JUCE_MAC
+        Process::makeForegroundProcess();
+       #endif
+        if (!mainWindow->isVisible())
+            Desktop::getInstance().setScreenSaverEnabled(false);
+        mainWindow->setVisible(true);
+        mainWindow->setMinimised(false);
+        mainWindow->toFront(true);
+    }
+
+    void createTrayIcon()
+    {
+        trayIcon = std::make_unique<SonoCraftTrayIcon>(
+            [this] { restoreMainWindow(); },
+            [this] { return makeTrayMenu(); });
+        mainWindow->onCloseToTray = [this]
+        {
+            if (trayIcon->getNativeHandle() == nullptr ||
+                !appProperties.getUserSettings()->getBoolValue(SonoCraftDesktop::closeToTrayKey, true))
+            {
+                systemRequestedQuit();
+                return;
+            }
+
+            PopupMenu::dismissAllActiveMenus();
+            mainWindow->setVisible(false);
+            Desktop::getInstance().setScreenSaverEnabled(true);
+        };
+    }
+
+    PopupMenu makeTrayMenu()
+    {
+        PopupMenu menu;
+        const Component::SafePointer<SonoCraftTrayIcon> alive(trayIcon.get());
+        menu.addItem(TRANS("Open SonoCraft"), [this, alive]
+        {
+            if (alive != nullptr)
+                restoreMainWindow();
+        });
+        menu.addItem(TRANS("Audio Settings"), [this, alive]
+        {
+            if (alive != nullptr)
+            {
+                restoreMainWindow();
+                if (auto* editor = dynamic_cast<SonobusAudioProcessorEditor*>(mainWindow->getEditor()))
+                    editor->openAudioSettings();
+            }
+        });
+        if (auto* processor = dynamic_cast<SonobusAudioProcessor*>(mainWindow->pluginHolder->processor.get()))
+        {
+            menu.addSeparator();
+            auto addMute = [&](const String& label, const String& parameterId)
+            {
+                auto* parameter = processor->getValueTreeState().getParameter(parameterId);
+                menu.addItem(label, true, parameter->getValue() > 0.5f, [this, alive, parameterId]
+                {
+                    if (alive != nullptr)
+                        if (auto* current = dynamic_cast<SonobusAudioProcessor*>(mainWindow->pluginHolder->processor.get()))
+                            if (auto* value = current->getValueTreeState().getParameter(parameterId))
+                                value->setValueNotifyingHost(value->getValue() > 0.5f ? 0.0f : 1.0f);
+                });
+            };
+            addMute(TRANS("Mute outgoing audio"), SonobusAudioProcessor::paramMainSendMute);
+            addMute(TRANS("Mute incoming audio"), SonobusAudioProcessor::paramMainRecvMute);
+        }
+        menu.addSeparator();
+        menu.addItem(TRANS("Quit SonoCraft"), [this, alive]
+        {
+            if (alive != nullptr)
+            {
+                restoreMainWindow();
+                systemRequestedQuit();
+            }
+        });
+        return menu;
+    }
+
+    std::unique_ptr<SonoCraftTrayIcon> trayIcon;
+public:
+#endif
 
     void attachGL()
     {

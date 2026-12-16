@@ -61,6 +61,7 @@ public:
     SonobusAudioProcessorEditor (SonobusAudioProcessor&);
     ~SonobusAudioProcessorEditor();
     void openAudioSettings();
+    PropertiesFile* desktopPreferences = nullptr;
 
     //==============================================================================
     void paint (Graphics&) override;

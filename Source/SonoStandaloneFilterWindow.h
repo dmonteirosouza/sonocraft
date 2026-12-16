@@ -1008,8 +1008,16 @@ public:
     }
 
     //==============================================================================
+    std::function<void()> onCloseToTray;
+
     void closeButtonPressed() override
     {
+        if (onCloseToTray)
+        {
+            onCloseToTray();
+            return;
+        }
+
         pluginHolder->savePluginState();
 
         JUCEApplicationBase::getInstance()->systemRequestedQuit();

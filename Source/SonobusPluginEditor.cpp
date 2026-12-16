@@ -3531,7 +3531,7 @@ void SonobusAudioProcessorEditor::showSettings(bool flag)
 
         bool firsttime = false;
         if (!mOptionsView) {
-            mOptionsView = std::make_unique<OptionsView>(processor, getAudioDeviceManager);
+            mOptionsView = std::make_unique<OptionsView>(processor, getAudioDeviceManager, desktopPreferences);
             mOptionsView->getShouldOverrideSampleRateValue = getShouldOverrideSampleRateValue;
             mOptionsView->getShouldCheckForNewVersionValue = getShouldCheckForNewVersionValue;
             mOptionsView->getAllowBluetoothInputValue = getAllowBluetoothInputValue;

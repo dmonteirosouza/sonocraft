@@ -2,6 +2,7 @@
 // Copyright (C) 2021 Jesse Chappell
 
 #include "SonoCraftTheme.h"
+#include "SonoCraftLaunchAtLogin.h"
 #include "OptionsView.h"
 
 #if JUCE_ANDROID
@@ -79,9 +80,15 @@ void OptionsView::initializeLanguages()
 }
 
 
-OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceManager*()> getaudiodevicemanager)
+OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceManager*()> getaudiodevicemanager,
+                         PropertiesFile* desktopSettings)
 : Component(), getAudioDeviceManager(getaudiodevicemanager), processor(proc), smallLNF(14), sonoSliderLNF(13)
 {
+#if JUCE_MAC || JUCE_WINDOWS
+    desktopPreferences = desktopSettings;
+#else
+    ignoreUnused(desktopSettings);
+#endif
     setColour (nameTextColourId, Colour::fromFloatRGBA(1.0f, 1.0f, 1.0f, 0.9f));
     setColour (selectedColourId, Colour::fromFloatRGBA(0.0f, 0.4f, 0.8f, 0.5f));
     setColour (separatorColourId, Colour::fromFloatRGBA(0.3f, 0.3f, 0.3f, 0.3f));
@@ -513,6 +520,9 @@ void OptionsView::configEditor(TextEditor *editor, bool passwd)
 
 void OptionsView::updateState(bool ignorecheck)
 {
+#if JUCE_MAC || JUCE_WINDOWS
+    refreshDesktopPreferences();
+#endif
     mOptionsFormatChoiceDefaultChoice->setSelectedItemIndex(processor.getDefaultAudioCodecFormat(), dontSendNotification);
     mOptionsAutosizeDefaultChoice->setSelectedId((int)processor.getDefaultAutoresizeBufferMode(), dontSendNotification);
 
@@ -698,6 +708,37 @@ void OptionsView::configurePages()
     for (auto* control : { mOptionsMetRecordedButton.get(), mOptionsRecSelfPostFxButton.get(), mOptionsRecSelfSilenceMutedButton.get(), mOptionsRecFinishOpenButton.get() }) recording.control(*control);
 
     auto& prefs = *mOptionsComponent;
+#if JUCE_MAC || JUCE_WINDOWS
+    if (desktopPreferences != nullptr)
+    {
+        prefs.heading("Inicialização e janela");
+        startAtLoginButton.onClick = [this]
+        {
+            const auto result = SonoCraftLaunchAtLogin::setEnabled(startAtLoginButton.getToggleState());
+            refreshDesktopPreferences();
+            if (result.failed())
+                AlertWindow::showMessageBoxAsync(AlertWindow::WarningIcon,
+                    TRANS("Start SonoCraft at login"), result.getErrorMessage());
+        };
+        prefs.control(startAtLoginButton);
+       #if JUCE_MAC
+        loginItemsButton.setButtonText(TRANS("Open macOS Login Items"));
+        loginItemsButton.onClick = [] { SonoCraftLaunchAtLogin::openSystemSettings(); };
+        prefs.control(loginItemsButton);
+       #else
+        startAtLoginButton.setTooltip(TRANS("If you move the executable, turn this option off and on again."));
+       #endif
+        closeToTrayButton.setButtonText(TRANS("Keep SonoCraft running when closing the window"));
+        closeToTrayButton.onClick = [this]
+        {
+            desktopPreferences->setValue(SonoCraftDesktop::closeToTrayKey, closeToTrayButton.getToggleState());
+            desktopPreferences->saveIfNeeded();
+        };
+        prefs.control(closeToTrayButton);
+        prefs.help("Com a bandeja ativada, fechar a janela mantém o áudio e as conexões ativos. Use Sair no menu do ícone para encerrar o aplicativo.");
+        refreshDesktopPreferences();
+    }
+#endif
     prefs.heading("Idioma e aparência");
     prefs.control(*mOptionsLanguageChoice); prefs.control(*mOptionsUnivFontButton);
     prefs.heading("Controles da mesa");
@@ -712,6 +753,29 @@ void OptionsView::configurePages()
     prefs.help("O diagnóstico ajuda a identificar problemas com dispositivos, captura e conexões. Copiá-lo não envia nada automaticamente.");
     prefs.control(mDiagnosticButton);
 }
+
+#if JUCE_MAC || JUCE_WINDOWS
+void OptionsView::refreshDesktopPreferences()
+{
+    if (desktopPreferences == nullptr)
+        return;
+
+    using SonoCraftLaunchAtLogin::Status;
+    const auto status = SonoCraftLaunchAtLogin::status();
+    startAtLoginButton.setButtonText(status == Status::needsApproval
+        ? TRANS("Start SonoCraft at login (awaiting system approval)")
+        : TRANS("Start SonoCraft at login"));
+    startAtLoginButton.setToggleState(status == Status::enabled || status == Status::needsApproval, dontSendNotification);
+    startAtLoginButton.setEnabled(status != Status::unavailable);
+   #if JUCE_MAC
+    loginItemsButton.setEnabled(status != Status::unavailable);
+    if (status == Status::unavailable)
+        startAtLoginButton.setTooltip(TRANS("Automatic startup requires macOS 13 or later."));
+   #endif
+    closeToTrayButton.setToggleState(desktopPreferences->getBoolValue(SonoCraftDesktop::closeToTrayKey, true),
+                                    dontSendNotification);
+}
+#endif
 
 void OptionsView::updateLayout() { prefHeight = 640; }
 
