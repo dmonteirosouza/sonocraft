@@ -148,6 +148,24 @@ static bool testSourceMixer() {
     for(const auto& view:mixer.views())if(!view.automatic || view.requested || view.sending || view.systemMeter || view.level!=0)return false;
     mixer.updateDiscovered({},&running,&detected);
     if(mixer.hasChannels())return false;
+    // Separate instances of Chrome can advertise the same bundle ID.
+    juce::Array<SonoCraftApplicationAudio::Application> browsers;
+    browsers.add({"Chrome", 101, "browser"});
+    browsers.add({"Chrome", 102, "browser"});
+    browsers.getReference(0).leftLevel = 0.25f;
+    browsers.getReference(0).hasMeter = true;
+    browsers.getReference(1).leftLevel = 0.5f;
+    browsers.getReference(1).hasMeter = true;
+    mixer.updateDiscovered(browsers);
+    const auto sharedBrowser = mixer.views()[0].id;
+    mixer.setSend(sharedBrowser, true);
+    browsers.swap(0, 1);
+    mixer.updateDiscovered(browsers);
+    const auto current = mixer.views();
+    if (current.size() != 1 || current[0].id != sharedBrowser || !current[0].sending || current[0].leftLevel != 0.25f) {
+        std::cerr << "FAIL: a second browser instance replaced the selected process\n";
+        return false;
+    }
     std::cout << "PASS: background meters show stereo activity without enabling send and clear on pause/restore" << std::endl;
     std::cout << "PASS: pause keeps channels; process exit closes captures/removes channels without full-input fallback" << std::endl;
     std::cout << "PASS: automatic discovery preserves mode, gains, stable channels and requires opt-in after app restart" << std::endl;

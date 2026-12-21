@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPLv3-or-later WITH Appstore-exception
 #pragma once
 #include "SonoCraftApplicationAudio.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -45,10 +46,17 @@ public:
             Slot* existing=nullptr;
             for(auto& s:slots)if(s.occupied.load() && !s.tab && sameApplication(s.application,app)){existing=&s;break;}
             if(existing){
-                existing->producing=true;
                 if(existing->application.processId!=app.processId){
+                    // Multiple instances can share a bundle identifier. Keep an
+                    // active capture bound to the instance the user selected.
+                    if (existing->audio.isCaptureRequested() || existing->producing
+                        || std::any_of(apps.begin(), apps.end(), [&](const auto& candidate) {
+                            return candidate.processId == existing->application.processId
+                                && sameApplication(candidate, existing->application);
+                        })) continue;
                     ++existing->revision;existing->send=false;existing->audio.stop();
                 }
+                existing->producing=true;
                 existing->application=app;
                 continue;
             }
@@ -96,14 +104,32 @@ public:
         auto* s = find(id); if (!s) return {{},{},"Canal removido."};
         ++s->revision; s->send = false; // A fresh permission/selection must be explicitly sent.
         if (s->tab) { const auto url=s->audio.startBrowserTab(); return {id,url,url.isEmpty()?s->audio.status():juce::String()}; }
-        auto apps = SonoCraftApplicationAudio::applications();
-        // Reuse background discovery; never create a second set of process
-        // meters (or enumerate sessions) on the GUI thread.
-        { const juce::ScopedLock discoveryGuard(discoveryLock);
-            for(const auto& app:discovered.applications)apps.add(app);
+        const auto available = SonoCraftApplicationAudio::applications();
+        juce::Array<SonoCraftApplicationAudio::Application> playing;
+        {
+            const juce::ScopedLock discoveryGuard(discoveryLock);
+            playing = discovered.applications;
         }
-        for (const auto& app : apps) if (sameApplication(app,s->application)) {
-            s->application = app; s->audio.start(app); return {id,{},{}};
+        const auto choose = [&](const auto& candidates) {
+            const SonoCraftApplicationAudio::Application* fallback = nullptr;
+            for (const auto& app : candidates) {
+                if (!sameApplication(app, s->application))
+                    continue;
+                if (app.processId == s->application.processId)
+                    return &app;
+                if (fallback == nullptr)
+                    fallback = &app;
+            }
+            return fallback;
+        };
+        // Prefer the instance with playback, using the exact process ID instead
+        // of whichever matching bundle identifier the OS happens to list first.
+        const auto* app = choose(playing);
+        if (app == nullptr) app = choose(available);
+        if (app != nullptr) {
+            s->application = *app;
+            s->audio.start(*app);
+            return {id,{},{}};
         }
         return {id,{},juce::String::fromUTF8("Abra o aplicativo antes de iniciar a captura.")};
     }
